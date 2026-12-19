@@ -128,7 +128,7 @@ Tap the picture to focus again. The small line at the top shows what the camera 
   were made with.
 - **Limits**: a short PIN stops someone who picks up the phone, but not someone who copies
   the settings or a backup to a PC, where a 4-6 digit PIN can be guessed in minutes. Use a
-  passphrase for that. Random numbers come from the phone's kernel random pool.
+  passphrase for that. Random numbers come from the phone's secure random generator.
 
 ## Building
 

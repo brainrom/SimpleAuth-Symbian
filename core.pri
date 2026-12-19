@@ -19,5 +19,6 @@ SOURCES += \
     $$PWD/src/core/settingsstore.cpp \
     $$PWD/src/core/vault.cpp
 
-# SecureRandom::bytes: CryptGenRandom on Windows (Symbian's Math::Random is in euser).
+# SecureRandom::bytes: CryptGenRandom on Windows, TRandom::SecureRandomL on Symbian.
 win32:LIBS += -ladvapi32
+symbian:LIBS += -lrandom

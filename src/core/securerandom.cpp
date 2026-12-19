@@ -3,7 +3,7 @@
 #include "securerandom.h"
 
 #if defined(Q_OS_SYMBIAN)
-#include <e32math.h>
+#include <random.h>
 #elif defined(Q_OS_WIN)
 #include <windows.h>
 #include <wincrypt.h>
@@ -13,12 +13,13 @@
 
 QByteArray SecureRandom::bytes(int count)
 {
+    if (count <= 0) return QByteArray();
     QByteArray out(count, '\0');
 #if defined(Q_OS_SYMBIAN)
-    for (int i = 0; i < count; i += 4) {
-        TUint32 r = Math::Random();
-        for (int j = 0; j < 4 && i + j < count; ++j) out[i + j] = char(r >> (8 * j));
-    }
+    TPtr8 dest(reinterpret_cast<TUint8 *>(out.data()), count, count);
+    TInt err = KErrNone;
+    TRAP(err, TRandom::SecureRandomL(dest));
+    if (err != KErrNone) return QByteArray();
 #elif defined(Q_OS_WIN)
     HCRYPTPROV prov = 0;
     if (!CryptAcquireContextW(&prov, 0, 0, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT | CRYPT_SILENT))

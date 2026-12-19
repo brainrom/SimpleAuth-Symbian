@@ -22,6 +22,10 @@ struct VaultKeys
 namespace Vault
 {
     const int SaltSize = 16;
+    const int IvSize = 16;
+    const int MacSize = 32;
+    const int MinIterations = 5000;
+    const int MaxIterations = 2000000;
 
     VaultKeys derive(const QString &secret, const QByteArray &salt, int iterations);
     /// A value stored beside the salt to tell a right PIN from a wrong one.
