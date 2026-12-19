@@ -119,8 +119,11 @@ Tap the picture to focus again. The small line at the top shows what the camera 
   A wrong PIN or a changed file is detected before anything is decrypted. Updating from
   an older version moves the old public settings file into the private folder once, if
   the private settings are still empty; after that the public file is not used again.
-- **Locking** empties the decrypted list from memory. It happens at start, from the menu,
-  and after the auto-lock time in the background.
+- **Locking** clears the decrypted account list from the model and drops the derived keys.
+  It happens at start, from the menu, and after the auto-lock time in the background.
+  Codes and secret keys copied by the app are cleared from the clipboard on lock, exit
+  and after 60 seconds. As with any Qt/QML app, this is not a guarantee that every
+  temporary copy is erased from RAM.
 - **Wrong attempts**: 4 are free, then waits of 30 s, doubling up to an hour, also across
   restarts.
 - **Backup files** (`.sauth`): `SAUTHBK1`, the kind of secret, the iteration count and the

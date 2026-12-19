@@ -9,6 +9,7 @@
 
 #include "vault.h"
 
+#include <QElapsedTimer>
 #include <QList>
 #include <QObject>
 #include <QString>
@@ -17,6 +18,7 @@
 class AccountsModel;
 struct OtpAccount;
 class QSettings;
+class QTimer;
 class QWidget;
 
 class AppController : public QObject
@@ -134,14 +136,19 @@ signals:
 
 private slots:
     void saveAccounts();
+    void clearOwnedClipboard();
+    void lockOnBackgroundTimeout();
 
 private:
     void setState(const QString &state);
     bool checkNewSecret(const QString &secret, const QString &confirm, const QString &kind);
-    /// Derives keys for a new secret and stores its salt, iteration count and check value.
-    bool storeNewSecret(const QString &secret, const QString &kind);
+    /// Derives keys and a sealed list for a new secret, then stores all vault fields.
+    bool applyNewSecret(const QString &secret, const QString &kind, const QList<OtpAccount> &accounts);
+    /// Seals the current accounts with the current keys and writes vault/data.
+    bool saveAccountsNow();
     /// The keys, if secret is the right one (slow).
     bool verify(const QString &secret, VaultKeys *keys) const;
+    void setOwnedClipboard(const QString &text);
     QList<OtpAccount> loadUnprotected() const;
     static QByteArray linksOf(const QList<OtpAccount> &accounts);
     static QList<OtpAccount> accountsOf(const QByteArray &links);
@@ -149,9 +156,14 @@ private:
     QSettings *m_settings;
     AccountsModel *m_accounts;
     QWidget *m_view;
+    QTimer *m_clipboardTimer;
+    QTimer *m_backgroundLockTimer;
+    QString m_clipboardOwned;
     int m_timeOffset;
     QString m_state;
     VaultKeys m_keys;
+    QElapsedTimer m_retryClock;
+    qint64 m_retryDeadline;
     qint64 m_backgroundSince;
 };
 

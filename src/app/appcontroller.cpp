@@ -14,6 +14,8 @@
 #include <QPixmap>
 #include <QSettings>
 #include <QStringList>
+#include <QTimer>
+#include <QVariant>
 #include <QWidget>
 
 #define SA_STRINGIFY2(x) #x
@@ -44,13 +46,25 @@ const int DeriveMs = 500;
 const int DefaultAutoLock = 60;
 /// Wrong attempts allowed before waits start: 30 s, then doubling, up to an hour.
 const int FreeAttempts = 4;
+const int MaxRetrySeconds = 3600;
+/// How long a copied code or secret stays on the shared clipboard.
+const int ClipboardClearMs = 60 * 1000;
+const int MaxTimerSeconds = 2000000;
 
 qint64 nowSeconds() { return QDateTime::currentMSecsSinceEpoch() / 1000; }
 }
 
 AppController::AppController(QSettings *settings, QObject *parent)
-    : QObject(parent), m_settings(settings), m_view(0), m_backgroundSince(0)
+    : QObject(parent), m_settings(settings), m_accounts(0), m_view(0),
+      m_clipboardTimer(new QTimer(this)), m_backgroundLockTimer(new QTimer(this)),
+      m_timeOffset(0), m_retryDeadline(0), m_backgroundSince(0)
 {
+    m_clipboardTimer->setSingleShot(true);
+    m_backgroundLockTimer->setSingleShot(true);
+    connect(m_clipboardTimer, SIGNAL(timeout()), this, SLOT(clearOwnedClipboard()));
+    connect(m_backgroundLockTimer, SIGNAL(timeout()), this, SLOT(lockOnBackgroundTimeout()));
+    m_retryClock.start();
+
     m_accounts = new AccountsModel(this);
     connect(m_accounts, SIGNAL(edited()), this, SLOT(saveAccounts()));
     m_timeOffset = settings->value(QLatin1String(KeyTimeOffset), 0).toInt();
@@ -60,6 +74,7 @@ AppController::AppController(QSettings *settings, QObject *parent)
 
 AppController::~AppController()
 {
+    clearOwnedClipboard();
     m_keys.clear();
 }
 
@@ -89,7 +104,7 @@ bool AppController::hasUnprotectedAccounts() const
 
 int AppController::autoLock() const
 {
-    return m_settings->value(QLatin1String(KeyAutoLock), DefaultAutoLock).toInt();
+    return qMax(0, m_settings->value(QLatin1String(KeyAutoLock), DefaultAutoLock).toInt());
 }
 
 void AppController::setAutoLock(int seconds)
@@ -123,7 +138,7 @@ bool AppController::checkNewSecret(const QString &secret, const QString &confirm
     return true;
 }
 
-bool AppController::storeNewSecret(const QString &secret, const QString &kind)
+bool AppController::applyNewSecret(const QString &secret, const QString &kind, const QList<OtpAccount> &accounts)
 {
     const QByteArray salt = SecureRandom::bytes(Vault::SaltSize);
     if (salt.size() != Vault::SaltSize) {
@@ -132,14 +147,63 @@ bool AppController::storeNewSecret(const QString &secret, const QString &kind)
     }
     const int iterations = Vault::calibrate(DeriveMs);
     VaultKeys keys = Vault::derive(secret, salt, iterations);
-    m_settings->setValue(QLatin1String(KeyVaultKind), kind == QLatin1String("pin") ? QLatin1String("pin") : QLatin1String("passphrase"));
-    m_settings->setValue(QLatin1String(KeyVaultSalt), salt.toBase64());
+    const QByteArray plain = linksOf(accounts);
+    const QByteArray sealed = Vault::seal(keys, plain);
+    if (sealed.isEmpty()) {
+        keys.clear();
+        emit notice(tr("The accounts could not be saved: the phone gave no random numbers."));
+        return false;
+    }
+
+    const char *const keysToSave[] = {
+        KeyVaultKind, KeyVaultSalt, KeyVaultIterations, KeyVaultCheck,
+        KeyVaultData, KeyVaultFailures, KeyVaultRetryAt
+    };
+    const int count = int(sizeof keysToSave / sizeof keysToSave[0]);
+    bool wasPresent[7];
+    QVariant oldValues[7];
+    for (int i = 0; i < count; ++i) {
+        const QLatin1String key(keysToSave[i]);
+        wasPresent[i] = m_settings->contains(key);
+        oldValues[i] = m_settings->value(key);
+    }
+
+    const QByteArray salt64 = salt.toBase64();
+    const QByteArray check64 = Vault::checkValue(keys).toBase64();
+    const QByteArray data64 = sealed.toBase64();
+    m_settings->setValue(QLatin1String(KeyVaultKind),
+                         kind == QLatin1String("pin") ? QLatin1String("pin") : QLatin1String("passphrase"));
+    m_settings->setValue(QLatin1String(KeyVaultSalt), salt64);
     m_settings->setValue(QLatin1String(KeyVaultIterations), iterations);
-    m_settings->setValue(QLatin1String(KeyVaultCheck), Vault::checkValue(keys).toBase64());
+    m_settings->setValue(QLatin1String(KeyVaultCheck), check64);
+    m_settings->setValue(QLatin1String(KeyVaultData), data64);
     m_settings->remove(QLatin1String(KeyVaultFailures));
     m_settings->remove(QLatin1String(KeyVaultRetryAt));
+    m_settings->sync();
+
+    bool ok = m_settings->status() == QSettings::NoError;
+    if (ok) {
+        ok = m_settings->value(QLatin1String(KeyVaultSalt)).toByteArray() == salt64
+            && m_settings->value(QLatin1String(KeyVaultCheck)).toByteArray() == check64
+            && m_settings->value(QLatin1String(KeyVaultData)).toByteArray() == data64;
+    }
+    if (!ok) {
+        for (int i = 0; i < count; ++i) {
+            const QLatin1String key(keysToSave[i]);
+            if (wasPresent[i])
+                m_settings->setValue(key, oldValues[i]);
+            else
+                m_settings->remove(key);
+        }
+        m_settings->sync();
+        keys.clear();
+        emit notice(tr("The settings could not be saved."));
+        return false;
+    }
+
     m_keys.clear();
     m_keys = keys;
+    m_retryDeadline = 0;
     return true;
 }
 
@@ -148,7 +212,10 @@ bool AppController::verify(const QString &secret, VaultKeys *keys) const
     const QByteArray salt = QByteArray::fromBase64(m_settings->value(QLatin1String(KeyVaultSalt)).toByteArray());
     const int iterations = m_settings->value(QLatin1String(KeyVaultIterations)).toInt();
     const QByteArray check = QByteArray::fromBase64(m_settings->value(QLatin1String(KeyVaultCheck)).toByteArray());
-    if (salt.isEmpty() || iterations <= 0 || check.isEmpty()) return false;
+    if (salt.size() != Vault::SaltSize
+        || iterations < Vault::MinIterations || iterations > Vault::MaxIterations
+        || check.size() != Vault::MacSize)
+        return false;
     VaultKeys k = Vault::derive(secret, salt, iterations);
     if (!Hash::equalConstantTime(Vault::checkValue(k), check)) {
         k.clear();
@@ -162,11 +229,10 @@ bool AppController::setupSecret(const QString &secret, const QString &confirm, c
 {
     if (m_state != QLatin1String("setup") || !checkNewSecret(secret, confirm, kind)) return false;
     const QList<OtpAccount> old = loadUnprotected();
-    if (!storeNewSecret(secret, kind)) return false;
+    if (!applyNewSecret(secret, kind, old)) return false;
     m_accounts->setAccounts(old);
-    saveAccounts();
     // Only once the accounts are safely encrypted does the plain copy go.
-    if (m_settings->contains(QLatin1String(KeyVaultData))) m_settings->remove(QLatin1String(KeyUnprotected));
+    m_settings->remove(QLatin1String(KeyUnprotected));
     m_settings->sync();
     setState(QLatin1String("unlocked"));
     return true;
@@ -174,27 +240,38 @@ bool AppController::setupSecret(const QString &secret, const QString &confirm, c
 
 int AppController::retrySeconds() const
 {
+    if (m_retryDeadline > 0) {
+        const qint64 remainingMs = m_retryDeadline - m_retryClock.elapsed();
+        if (remainingMs <= 0) return 0;
+        const qint64 seconds = (remainingMs + 999) / 1000;
+        return int(qBound<qint64>(0, seconds, MaxRetrySeconds));
+    }
     const qint64 wait = m_settings->value(QLatin1String(KeyVaultRetryAt), 0).toLongLong() - nowSeconds();
-    // A wait longer than the longest the rules give means the clock went back: allow it.
-    return wait > 0 && wait <= 3600 ? int(wait) : 0;
+    // A clock moved backwards can make the stored wait huge: clamp it, never allow it.
+    return int(qBound<qint64>(0, wait, MaxRetrySeconds));
 }
 
 bool AppController::unlock(const QString &secret)
 {
     if (m_state != QLatin1String("locked")) return m_state == QLatin1String("unlocked");
-    if (retrySeconds() > 0) {
-        emit notice(tr("Too many wrong attempts. Try again in %1 s.").arg(retrySeconds()));
+    const int wait = retrySeconds();
+    if (wait > 0) {
+        emit notice(tr("Too many wrong attempts. Try again in %1 s.").arg(wait));
         return false;
     }
     VaultKeys keys;
     if (!verify(secret, &keys)) {
-        const int failures = m_settings->value(QLatin1String(KeyVaultFailures), 0).toInt() + 1;
+        int failures = m_settings->value(QLatin1String(KeyVaultFailures), 0).toInt();
+        if (failures < 0) failures = 0;
+        if (failures < 1000000) ++failures;
         m_settings->setValue(QLatin1String(KeyVaultFailures), failures);
         if (failures > FreeAttempts) {
-            const int wait = qMin(3600, 30 << qMin(7, failures - FreeAttempts - 1));
-            m_settings->setValue(QLatin1String(KeyVaultRetryAt), nowSeconds() + wait);
-            emit notice(tr("Wrong. Try again in %1 s.").arg(wait));
+            const int waitSeconds = qMin(MaxRetrySeconds, 30 << qMin(7, failures - FreeAttempts - 1));
+            m_settings->setValue(QLatin1String(KeyVaultRetryAt), nowSeconds() + waitSeconds);
+            m_retryDeadline = m_retryClock.elapsed() + qint64(waitSeconds) * 1000;
+            emit notice(tr("Wrong. Try again in %1 s.").arg(waitSeconds));
         } else {
+            m_retryDeadline = 0;
             emit notice(secretKind() == QLatin1String("pin") ? tr("Wrong PIN.") : tr("Wrong passphrase."));
         }
         m_settings->sync();
@@ -202,16 +279,16 @@ bool AppController::unlock(const QString &secret)
     }
     QByteArray plain;
     const QByteArray sealed = QByteArray::fromBase64(m_settings->value(QLatin1String(KeyVaultData)).toByteArray());
-    if (!sealed.isEmpty() && !Vault::open(keys, sealed, &plain)) {
+    if (sealed.isEmpty() || !Vault::open(keys, sealed, &plain)) {
         keys.clear();
         emit notice(tr("The stored accounts are damaged and cannot be read."));
         return false;
     }
     const QList<OtpAccount> list = accountsOf(plain);
-    plain.fill('\0');
     m_settings->remove(QLatin1String(KeyVaultFailures));
     m_settings->remove(QLatin1String(KeyVaultRetryAt));
     m_settings->sync();
+    m_retryDeadline = 0;
     m_keys.clear();
     m_keys = keys;
     m_accounts->setAccounts(list);
@@ -222,6 +299,9 @@ bool AppController::unlock(const QString &secret)
 void AppController::lock()
 {
     if (m_state != QLatin1String("unlocked")) return;
+    clearOwnedClipboard();
+    m_backgroundLockTimer->stop();
+    m_backgroundSince = 0;
     m_keys.clear();
     m_accounts->clearAccounts();
     setState(QLatin1String("locked"));
@@ -236,8 +316,7 @@ bool AppController::changeSecret(const QString &current, const QString &secret, 
         return false;
     }
     keys.clear();
-    if (!storeNewSecret(secret, kind)) return false;
-    saveAccounts();
+    if (!applyNewSecret(secret, kind, m_accounts->accounts())) return false;
     emit stateChanged();   // secretKind may have changed
     emit notice(kind == QLatin1String("pin") ? tr("PIN changed.") : tr("Passphrase changed."));
     return true;
@@ -247,26 +326,72 @@ void AppController::setForeground(bool foreground)
 {
     if (!foreground) {
         m_backgroundSince = QDateTime::currentMSecsSinceEpoch();
-        if (autoLock() == 0) lock();
+        const int seconds = autoLock();
+        if (seconds == 0) {
+            m_backgroundLockTimer->stop();
+            lock();
+        } else {
+            m_backgroundLockTimer->start(qMin(seconds, MaxTimerSeconds) * 1000);
+        }
         return;
     }
+    m_backgroundLockTimer->stop();
     if (m_backgroundSince && QDateTime::currentMSecsSinceEpoch() - m_backgroundSince >= qint64(autoLock()) * 1000)
         lock();
     m_backgroundSince = 0;
 }
 
+void AppController::lockOnBackgroundTimeout()
+{
+    if (m_state == QLatin1String("unlocked"))
+        lock();
+}
+
 void AppController::saveAccounts()
 {
-    if (m_keys.isNull()) return;
-    QByteArray plain = linksOf(m_accounts->accounts());
+    saveAccountsNow();
+}
+
+bool AppController::saveAccountsNow()
+{
+    if (m_keys.isNull()) return false;
+    const QByteArray plain = linksOf(m_accounts->accounts());
     const QByteArray sealed = Vault::seal(m_keys, plain);
-    plain.fill('\0');
     if (sealed.isEmpty()) {
         emit notice(tr("The accounts could not be saved: the phone gave no random numbers."));
-        return;
+        return false;
     }
     m_settings->setValue(QLatin1String(KeyVaultData), sealed.toBase64());
     m_settings->sync();
+    if (m_settings->status() != QSettings::NoError) {
+        emit notice(tr("The settings could not be saved."));
+        return false;
+    }
+    return true;
+}
+
+void AppController::setOwnedClipboard(const QString &text)
+{
+    QClipboard *clipboard = QApplication::clipboard();
+    if (!clipboard) return;
+    clipboard->setText(text);
+    if (text.isEmpty()) {
+        m_clipboardOwned.clear();
+        m_clipboardTimer->stop();
+        return;
+    }
+    m_clipboardOwned = text;
+    m_clipboardTimer->start(ClipboardClearMs);
+}
+
+void AppController::clearOwnedClipboard()
+{
+    m_clipboardTimer->stop();
+    if (m_clipboardOwned.isEmpty()) return;
+    QClipboard *clipboard = QApplication::clipboard();
+    if (clipboard && clipboard->text() == m_clipboardOwned)
+        clipboard->clear();
+    m_clipboardOwned.clear();
 }
 
 QByteArray AppController::linksOf(const QList<OtpAccount> &accounts)
@@ -338,9 +463,8 @@ QString AppController::backup()
     b.passphrase = secretKind() == QLatin1String("passphrase");
     b.iterations = m_settings->value(QLatin1String(KeyVaultIterations)).toInt();
     b.salt = QByteArray::fromBase64(m_settings->value(QLatin1String(KeyVaultSalt)).toByteArray());
-    QByteArray plain = linksOf(m_accounts->accounts());
+    const QByteArray plain = linksOf(m_accounts->accounts());
     b.sealed = Vault::seal(m_keys, plain);
-    plain.fill('\0');
     if (b.sealed.isEmpty() || b.salt.size() != Vault::SaltSize) {
         emit notice(tr("The backup could not be made: the phone gave no random numbers."));
         return QString();
@@ -400,7 +524,6 @@ bool AppController::restore(const QString &fileName, const QString &secret)
         return false;
     }
     const QList<OtpAccount> incoming = accountsOf(plain);
-    plain.fill('\0');
 
     // The same key and kind is the same account, whatever it is called here.
     QList<OtpAccount> merged = m_accounts->accounts();
@@ -420,7 +543,7 @@ bool AppController::restore(const QString &fileName, const QString &secret)
         }
     }
     m_accounts->setAccounts(merged);
-    saveAccounts();
+    if (!saveAccountsNow()) return false;
     emit notice(tr("Restored: %1 added, %2 already here.").arg(added).arg(known));
     return true;
 }
@@ -549,13 +672,13 @@ void AppController::copyCode(int row)
 {
     const QString code = m_accounts->code(row);
     if (code.isEmpty()) return;
-    QApplication::clipboard()->setText(code);
+    setOwnedClipboard(code);
     emit notice(tr("Code for %1 copied.").arg(m_accounts->title(row)));
 }
 
 void AppController::copyText(const QString &text)
 {
-    QApplication::clipboard()->setText(text);
+    setOwnedClipboard(text);
 }
 
 QString AppController::utcTime() const

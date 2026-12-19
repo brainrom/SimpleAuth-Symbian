@@ -37,7 +37,7 @@ public:
     int count() const { return m_accounts.size(); }
 
     void add(const OtpAccount &account);
-    /// Unlocking: the decrypted accounts. Locking: clearAccounts() wipes them.
+    /// Unlocking: the decrypted accounts. Locking: clearAccounts() clears the model.
     void setAccounts(const QList<OtpAccount> &accounts);
     void clearAccounts();
     const QList<OtpAccount> &accounts() const { return m_accounts; }
@@ -74,8 +74,6 @@ private slots:
     void tick();
 
 private:
-    void wipe();
-
     QList<OtpAccount> m_accounts;
     QTimer *m_timer;
     int m_timeOffset;

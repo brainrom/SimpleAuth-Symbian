@@ -156,6 +156,7 @@ void AccountsModel::remove(int row)
 void AccountsModel::nextCode(int row)
 {
     if (row < 0 || row >= m_accounts.size() || !m_accounts.at(row).hotp) return;
+    if (m_accounts.at(row).counter == ~quint64(0)) return;
     ++m_accounts[row].counter;
     emit edited();
     emit dataChanged(index(row), index(row));
@@ -164,7 +165,7 @@ void AccountsModel::nextCode(int row)
 void AccountsModel::setAccounts(const QList<OtpAccount> &accounts)
 {
     beginResetModel();
-    wipe();
+    m_accounts.clear();
     m_accounts = accounts;
     endResetModel();
     emit countChanged();
@@ -173,14 +174,7 @@ void AccountsModel::setAccounts(const QList<OtpAccount> &accounts)
 void AccountsModel::clearAccounts()
 {
     beginResetModel();
-    wipe();
+    m_accounts.clear();
     endResetModel();
     emit countChanged();
-}
-
-void AccountsModel::wipe()
-{
-    // Locking: the keys should not linger in freed memory.
-    for (int i = 0; i < m_accounts.size(); ++i) m_accounts[i].secret.fill(char(0));
-    m_accounts.clear();
 }
