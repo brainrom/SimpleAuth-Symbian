@@ -149,6 +149,9 @@ void DecodedBitStreamParser::decodeHanziSegment(Ref<BitSource> bits_,
 }
 
 void DecodedBitStreamParser::decodeKanjiSegment(Ref<BitSource> bits, std::string &result, int count) {
+  if (count * 13 > bits->available()) {
+    throw FormatException();
+  }
   // Each character will require 2 bytes. Read the characters as 2-byte pairs
   // and decode as Shift_JIS afterwards
   size_t nBytes = 2 * count;
@@ -220,6 +223,12 @@ void DecodedBitStreamParser::decodeByteSegment(Ref<BitSource> bits_,
 }
 
 void DecodedBitStreamParser::decodeNumericSegment(Ref<BitSource> bits, std::string &result, int count) {
+  int needed = (count / 3) * 10;
+  if (count % 3 == 2) needed += 7;
+  else if (count % 3 == 1) needed += 4;
+  if (bits->available() < needed) {
+    throw FormatException();
+  }
   int nBytes = count;
   char* bytes = new char[nBytes];
   int i = 0;
