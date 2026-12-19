@@ -7,6 +7,7 @@ HEADERS += \
     $$PWD/src/core/otp.h \
     $$PWD/src/core/qrcode.h \
     $$PWD/src/core/securerandom.h \
+    $$PWD/src/core/settingsstore.h \
     $$PWD/src/core/vault.h
 
 SOURCES += \
@@ -15,6 +16,7 @@ SOURCES += \
     $$PWD/src/core/otp.cpp \
     $$PWD/src/core/qrcode.cpp \
     $$PWD/src/core/securerandom.cpp \
+    $$PWD/src/core/settingsstore.cpp \
     $$PWD/src/core/vault.cpp
 
 # SecureRandom::bytes: CryptGenRandom on Windows (Symbian's Math::Random is in euser).

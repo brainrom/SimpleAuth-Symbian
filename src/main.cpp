@@ -15,6 +15,7 @@
 #include "accountsmodel.h"
 #include "qrcodeitem.h"
 #include "qrscanner.h"
+#include "settingsstore.h"
 
 #include <QApplication>
 #include <QDeclarativeContext>
@@ -30,14 +31,9 @@ int main(int argc, char *argv[])
     app.setApplicationName(QLatin1String("SimpleAuth"));
     app.setOrganizationName(QLatin1String("SimpleAuth"));
 
-    // Desktop testing: SA_SETTINGS names an .ini file, so a test run never touches (or
-    // depends on) the accounts kept in the registry. The phone keeps its private settings.
-    QSettings *settings;
-    const QByteArray settingsFile = qgetenv("SA_SETTINGS");
-    if (!settingsFile.isEmpty())
-        settings = new QSettings(QString::fromLocal8Bit(settingsFile), QSettings::IniFormat);
-    else
-        settings = new QSettings(QLatin1String("SimpleAuth"), QLatin1String("SimpleAuth"));
+    // On the phone this opens the private settings file and moves a legacy public
+    // settings file there once. On desktop SA_SETTINGS can name a throwaway .ini file.
+    QSettings *settings = SettingsStore::open(app.organizationName(), app.applicationName());
 
     qmlRegisterType<AccountsModel>();
     qmlRegisterType<QrCodeItem>("SimpleAuth", 1, 0, "QrCode");

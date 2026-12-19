@@ -116,7 +116,9 @@ Tap the picture to focus again. The small line at the top shows what the camera 
   which slows guessing. The result is an AES-256 key and an HMAC-SHA256 key.
 - **Storage**: all accounts (as `otpauth://` links) in one blob in the app's private
   settings: AES-256-CTR with a fresh random IV, then HMAC-SHA256 over IV and ciphertext.
-  A wrong PIN or a changed file is detected before anything is decrypted.
+  A wrong PIN or a changed file is detected before anything is decrypted. Updating from
+  an older version moves the old public settings file into the private folder once, if
+  the private settings are still empty; after that the public file is not used again.
 - **Locking** empties the decrypted list from memory. It happens at start, from the menu,
   and after the auto-lock time in the background.
 - **Wrong attempts**: 4 are free, then waits of 30 s, doubling up to an hour, also across
@@ -137,7 +139,7 @@ in-source, so the project must be on the same drive as the SDK (D:).
 | What | Command |
 |---|---|
 | Phone package | `build-symbian.cmd` - raises the patch version in `SimpleAuth.pro` first (Symbian will not replace an app with an equal version), then builds `SimpleAuth_<version>.sis`. `build-symbian.cmd installer` also makes the Smart Installer package; `build-symbian.cmd nobump` builds the version in `SimpleAuth.pro` as it is (for a release number set by hand); `build-symbian.cmd clean` removes the build output |
-| Core self test | `tools\run-otp-test.cmd` - RFC 4226 / 6238 / 4231 / 4648 / 7914, FIPS-197 and SP 800-38A test vectors, `otpauth://` links, the encrypted store and backup files. `tools\otp-test\release\otp-test.exe --open-backup FILE SECRET` opens any `.sauth` file and prints its accounts (used to check backups made by the Windows Phone version, `SimpleAuth-WP`) |
+| Core self test | `tools\run-otp-test.cmd` - RFC 4226 / 6238 / 4231 / 4648 / 7914, FIPS-197 and SP 800-38A test vectors, `otpauth://` links, the encrypted store, settings migration and backup files. `tools\otp-test\release\otp-test.exe --open-backup FILE SECRET` opens any `.sauth` file and prints its accounts (used to check backups made by the Windows Phone version, `SimpleAuth-WP`) |
 | QR self test | `tools\run-qr-test.cmd` - makes camera-like QR samples (`tools\make-qr-samples.py`: small, turned, skewed, blurred, noisy, dim, off-centre) and reads them with the app's reader; round-trips the QR encoder through the reader |
 | Desktop app | `tools\build-desktop.cmd` builds the app for the PC (desktop Qt 4.7.4 MinGW, which ships the Symbian components). `tools\build-desktop.cmd test` walks every page with `tools\autotest.qml` against a throwaway settings file: setup and migration, adding, the fake camera scan (`SA_SCAN_IMAGES`), Show QR code, lock / unlock / change PIN, backup and restore, wrong-attempt waits; screenshots go to `build-desktop\shots`, and it checks that no key is readable in the settings or the backup |
 
@@ -159,7 +161,7 @@ draws.
 
 | Path | Contents |
 |---|---|
-| `src/core` | Plain C++ / QtCore, shared with the self tests: `hash` (SHA-1 via Qt, SHA-256/512, HMAC, PBKDF2), `otp` (Base32, HOTP/TOTP, `otpauth://` links), `aes` (AES-256, CTR), `securerandom`, `vault` (the encrypted store and backup files), `qrcode` (QR encoder) |
+| `src/core` | Plain C++ / QtCore, shared with the self tests: `hash` (SHA-1 via Qt, SHA-256/512, HMAC, PBKDF2), `otp` (Base32, HOTP/TOTP, `otpauth://` links), `aes` (AES-256, CTR), `securerandom`, `settingsstore` (private settings and one-time legacy migration), `vault` (the encrypted store and backup files), `qrcode` (QR encoder) |
 | `src/app` | `AccountsModel` (the list, codes, countdown), `AppController` (what QML calls `app`: lock, storage, backup, settings), `QrCodeItem` (draws a QR code) |
 | `src/scan` | `QrReader` (ZXing wrapper), `QrScanner` (camera viewfinder, focus, zoom and a decoding thread; on the PC it plays `SA_SCAN_IMAGES` as frames), `FrameSurface` (the camera's video surface) |
 | `qml` | The pages |

@@ -6,12 +6,15 @@
 //   otp-test --open-backup FILE SECRET   instead opens a .sauth backup (e.g. one made by the
 //                                        Windows Phone version) and prints its accounts
 #include "aes.h"
-#include <QFile>
 #include "otp.h"
 #include "securerandom.h"
+#include "settingsstore.h"
 #include "vault.h"
 
 #include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QSettings>
 #include <cstdio>
 
 static int failures = 0;
@@ -185,6 +188,54 @@ int main(int argc, char *argv[])
     check(L("  opens with its PIN"), yes(Vault::open(fromFile, back.sealed, &opened) && opened == plain), L("ok"));
     check(L("  other data refused"), yes(Vault::unpackBackup("SAUTHBK2 not a backup file at all, sorry", &back)), L("error"));
     check(L("  cut file refused"), yes(Vault::unpackBackup(Vault::packBackup(backup).left(40), &back)), L("error"));
+
+    // Settings migration: copy a legacy file once, but never override private data.
+    const QString testDir = QDir::tempPath() + QLatin1String("/simpleauth-settings-test-")
+                            + QString::number(QCoreApplication::applicationPid());
+    QDir().mkpath(testDir);
+    const QString legacyPath = testDir + QLatin1String("/legacy.conf");
+    const QString privatePath = testDir + QLatin1String("/private.conf");
+    QFile::remove(legacyPath);
+    QFile::remove(privatePath);
+    {
+        QSettings legacy(legacyPath, QSettings::IniFormat);
+        legacy.setValue(QLatin1String("vault/salt"), QLatin1String("salt123"));
+        legacy.setValue(QLatin1String("vault/data"), QByteArray("c2VhbGVkLWRhdGE="));
+        legacy.setValue(QLatin1String("security/autoLock"), 60);
+        legacy.setValue(QLatin1String("accounts/size"), 1);
+        legacy.setValue(QLatin1String("accounts/1/link"),
+                        QLatin1String("otpauth://totp/Legacy:old?secret=MZXW6YTBOI"));
+        legacy.sync();
+    }
+    {
+        QSettings legacy(legacyPath, QSettings::IniFormat);
+        QSettings destination(privatePath, QSettings::IniFormat);
+        check(L("settings migrate from legacy"), yes(SettingsStore::migrate(legacy, destination)), L("ok"));
+        check(L("  migrated value"), destination.value(QLatin1String("vault/salt")).toString(), L("salt123"));
+        check(L("  migrated byte array"), L(destination.value(QLatin1String("vault/data")).toByteArray()), L("c2VhbGVkLWRhdGE="));
+        check(L("  migrated array"), destination.value(QLatin1String("accounts/1/link")).toString(),
+              L("otpauth://totp/Legacy:old?secret=MZXW6YTBOI"));
+        check(L("  legacy file removed"), L(QFile::exists(legacyPath) ? "exists" : "removed"), L("removed"));
+    }
+    {
+        QSettings destination(privatePath, QSettings::IniFormat);
+        destination.setValue(QLatin1String("vault/salt"), QLatin1String("keep"));
+        destination.sync();
+        QSettings legacy(legacyPath, QSettings::IniFormat);
+        legacy.setValue(QLatin1String("vault/salt"), QLatin1String("evil"));
+        legacy.sync();
+    }
+    {
+        QSettings legacy(legacyPath, QSettings::IniFormat);
+        QSettings destination(privatePath, QSettings::IniFormat);
+        check(L("migration refuses existing private"), yes(SettingsStore::migrate(legacy, destination)), L("error"));
+        check(L("  private value kept"), destination.value(QLatin1String("vault/salt")).toString(), L("keep"));
+        check(L("  legacy file kept"), L(QFile::exists(legacyPath) ? "exists" : "removed"), L("exists"));
+    }
+    QFile::remove(legacyPath);
+    QFile::remove(privatePath);
+    QDir().rmdir(testDir);
+
     std::printf("     calibrated iterations for 500 ms on this PC: %d\n", Vault::calibrate(500));
 
     std::printf("\n%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
