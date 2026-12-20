@@ -7,7 +7,7 @@
 
 TEMPLATE = app
 TARGET = SimpleAuth
-VERSION = 1.0.2
+VERSION = 1.0.3
 
 QT += core gui declarative
 
